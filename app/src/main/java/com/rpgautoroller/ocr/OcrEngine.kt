@@ -10,18 +10,13 @@ import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.rpgautoroller.model.OverlayConfig
 import com.rpgautoroller.model.StatType
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.tasks.await
 import kotlin.math.abs
 
 data class AutoDetectResult(
     val config: OverlayConfig,
     val detectedRandomize: Boolean,
-    val detectedStats: Set<StatType>,
-    val detectedPoints: Boolean
+    val detectedStats: Set<StatType>
 )
 
 class OcrEngine {
@@ -29,69 +24,28 @@ class OcrEngine {
     private val recognizer: TextRecognizer =
         TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
-    private data class PassSpec(val binary: Boolean, val scale: Int, val trim: Float)
-
-    private val ocrPasses = listOf(
-        PassSpec(binary = false, scale = 4, trim = 0f),
-        PassSpec(binary = true, scale = 4, trim = 0f),
-        PassSpec(binary = true, scale = 5, trim = 0.08f)
-    )
-
     /**
-     * Runs up to 3 preprocessing passes per stat box and picks the consensus value.
+     * Reads all 6 stat boxes directly using the fast, deterministic pixel-art recognizer.
      */
-    suspend fun readRegion(screenBitmap: Bitmap, rect: Rect): Int? {
-        val pixelGuess = PixelDigitRecognizer.recognize(screenBitmap, rect)
-        if (pixelGuess != null) return pixelGuess
-
-        val readings = mutableListOf<Int>()
-        for (pass in ocrPasses) {
-            val processed = ImagePreprocessor.cropAndPreprocess(
-                source = screenBitmap,
-                region = rect,
-                binaryThreshold = pass.binary,
-                scaleFactor = pass.scale,
-                trimPercent = pass.trim
-            ) ?: continue
-
-            try {
-                val result = recognizer.process(InputImage.fromBitmap(processed, 0)).await()
-                val value = parseStatNumber(result.text)
-                if (value != null) {
-                    readings.add(value)
-                    if (readings.count { it == value } >= 2) return value
-                }
-            } catch (_: Exception) {
-                // Try next pass
-            } finally {
-                processed.recycle()
-            }
-        }
-
-        return readings
-            .groupingBy { it }
-            .eachCount()
-            .maxByOrNull { it.value }
-            ?.key
-    }
-
-    suspend fun readAllStats(
+    fun readAllStats(
         screenBitmap: Bitmap,
         statBoxes: Map<StatType, Rect>
-    ): Map<StatType, Int?> = coroutineScope {
-        val deferred = StatType.ordered.map { stat ->
-            async(Dispatchers.Default) {
-                val rect = statBoxes[stat] ?: return@async stat to null
-                stat to readRegion(screenBitmap, rect)
+    ): Map<StatType, Int?> {
+        val out = LinkedHashMap<StatType, Int?>(StatType.ordered.size)
+        for (stat in StatType.ordered) {
+            val rect = statBoxes[stat]
+            out[stat] = if (rect != null) {
+                PixelDigitRecognizer.recognize(screenBitmap, rect)
+            } else {
+                null
             }
         }
-        deferred.awaitAll().toMap()
+        return out
     }
 
     /**
-     * Scans the full landscape screen via ML Kit OCR to automatically locate the
-     * "RANDOMIZE" button and the 6 stat number boxes (STR, AGI, SPI, MND, RES, SPD),
-     * then snaps/interpolates any outlier or missing box to the vertical stat column.
+     * Scans the full landscape screen via ML Kit to locate "RANDOMIZE" and the
+     * 6 stat number boxes (STR, AGI, SPI, MND, RES, SPD), aligned to a clean column.
      */
     suspend fun autoDetectLayout(
         screenBitmap: Bitmap,
@@ -123,7 +77,6 @@ class OcrEngine {
             el.boundingBox != null && parseStatNumber(el.text) != null
         }
 
-        // Stat labels are on the left side of the landscape screen
         val leftMaxX = (screenBitmap.width * 0.45f).toInt()
 
         for (stat in StatType.ordered) {
@@ -158,7 +111,6 @@ class OcrEngine {
             }
         }
 
-        // Column-align and interpolate any missing or misaligned stat box (e.g. SPI)
         val finalBoxes = LinkedHashMap<StatType, Rect>()
         fallbackConfig.statBoxes.forEach { (k, v) -> finalBoxes[k] = Rect(v) }
 
@@ -171,12 +123,10 @@ class OcrEngine {
             val medianWidth = sortedWidths[sortedWidths.size / 2]
             val medianHeight = sortedHeights[sortedHeights.size / 2]
 
-            // Enforce generous uniform box width so single-digit and double-digit numbers never clip
             val colWidth = maxOf(medianWidth, (medianHeight * 1.9f).toInt()).coerceAtLeast(72)
             val colHeight = medianHeight.coerceAtLeast(44)
             val colLeft = (medianCenterX - colWidth / 2).coerceIn(0, (screenBitmap.width - colWidth).coerceAtLeast(0))
 
-            // Remove horizontal outliers (like RES jumping onto parchment)
             val cleanColumn = detectedBoxes.filterValues { rect ->
                 abs(rect.centerX() - medianCenterX) <= (colWidth * 0.7f)
             }
@@ -215,44 +165,10 @@ class OcrEngine {
             detectedBoxes.forEach { (k, v) -> finalBoxes[k] = v }
         }
 
-        // Locate the top "Points:" counter box
-        var pointsBox = Rect(fallbackConfig.pointsBox)
-        var detectedPoints = false
-        val ptsLabel = elements.firstOrNull { el ->
-            val box = el.boundingBox ?: return@firstOrNull false
-            if (box.top > screenBitmap.height * 0.30f) return@firstOrNull false
-            val clean = el.text.uppercase().replace(Regex("[^A-Z]"), "")
-            clean.contains("POINT") || clean == "PTS"
-        }
-        ptsLabel?.boundingBox?.let { labelBox ->
-            val ptsNumBox = numericElements
-                .mapNotNull { it.boundingBox }
-                .filter { numBox ->
-                    val sameRow = abs(numBox.centerY() - labelBox.centerY()) <= (labelBox.height() * 1.1f)
-                    val toTheRight = numBox.left >= labelBox.right - 8 &&
-                        numBox.left <= labelBox.right + (labelBox.width() * 3.5f)
-                    sameRow && toTheRight
-                }
-                .minByOrNull { it.left }
-
-            if (ptsNumBox != null) {
-                val padX = (ptsNumBox.width() * 0.40f).toInt().coerceAtLeast(18)
-                val padY = (ptsNumBox.height() * 0.25f).toInt().coerceAtLeast(10)
-                pointsBox = Rect(
-                    (ptsNumBox.left - padX).coerceAtLeast(0),
-                    (ptsNumBox.top - padY).coerceAtLeast(0),
-                    (ptsNumBox.right + padX).coerceAtMost(screenBitmap.width),
-                    (ptsNumBox.bottom + padY).coerceAtMost(screenBitmap.height)
-                )
-                detectedPoints = true
-            }
-        }
-
         return AutoDetectResult(
-            config = OverlayConfig(randomizePoint, finalBoxes, pointsBox),
+            config = OverlayConfig(randomizePoint, finalBoxes),
             detectedRandomize = detectedRandomize,
-            detectedStats = detectedStats,
-            detectedPoints = detectedPoints
+            detectedStats = detectedStats
         )
     }
 
@@ -266,14 +182,9 @@ class OcrEngine {
         return list
     }
 
-    /**
-     * Parses an integer from ML Kit output, extracting the value after ':' if the
-     * "VAL:" anchor is present and normalizing common pixel-art glyph confusions.
-     */
     internal fun parseStatNumber(raw: String): Int? {
         if (raw.isBlank()) return null
-        val afterColon = if (raw.contains(":")) raw.substringAfterLast(":") else raw
-        val normalized = afterColon.trim()
+        val normalized = raw.trim()
             .replace(" ", "")
             .replace('O', '0')
             .replace('o', '0')
@@ -292,9 +203,7 @@ class OcrEngine {
             .replace('B', '8')
             .replace('g', '9')
             .replace('q', '9')
-
-        val digits = Regex("[0-9]+").find(normalized)?.value ?: return null
-        return digits.toIntOrNull()
+        return Regex("[0-9]+").find(normalized)?.value?.toIntOrNull()
     }
 
     fun close() {

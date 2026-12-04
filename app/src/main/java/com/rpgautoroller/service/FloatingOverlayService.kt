@@ -78,8 +78,6 @@ class FloatingOverlayService : Service() {
     private var targetParams: WindowManager.LayoutParams? = null
     private val scanBoxViews = LinkedHashMap<StatType, ResizableScanBoxView>()
     private val scanBoxParams = LinkedHashMap<StatType, WindowManager.LayoutParams>()
-    private var pointsBoxView: ResizableScanBoxView? = null
-    private var pointsBoxParams: WindowManager.LayoutParams? = null
 
     private var delayMs: Long = 200L
     @Volatile
@@ -218,7 +216,6 @@ class FloatingOverlayService : Service() {
             enableOverlayInputFocus(row.etStatMin)
             statRowBindings[stat] = row
         }
-        enableOverlayInputFocus(binding.etPointsMin)
 
         // Speed slider: 100ms to 2000ms in 25ms steps (max = 76, safe for 30+ FPS)
         binding.seekDelay.max = 76
@@ -418,9 +415,8 @@ class FloatingOverlayService : Service() {
             calibrationStore.save(config)
 
             val rndMsg = if (result.detectedRandomize) "RND OK" else "RND fallback"
-            val ptsMsg = if (result.detectedPoints) "PTS OK" else "PTS fallback"
             binding.tvLiveStatus.text =
-                "Detected ${result.detectedStats.size}/6, $rndMsg, $ptsMsg. Adjust if needed."
+                "Detected ${result.detectedStats.size}/6 stats, $rndMsg. Adjust if needed."
 
             // Automatically show calibration overlays so user can verify placement
             binding.toggleManualAdjust.isChecked = true
@@ -533,61 +529,6 @@ class FloatingOverlayService : Service() {
             windowManager.addView(boxView, bParams)
         }
 
-        // Add 7th draggable & resizable Points OCR box
-        val pRect = config.pointsBox
-        val pParams = WindowManager.LayoutParams(
-            pRect.width().coerceAtLeast(64),
-            pRect.height().coerceAtLeast(44),
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            }
-            x = pRect.left
-            y = pRect.top
-        }
-
-        val ptsView = ResizableScanBoxView(
-            context = this,
-            label = "PTS",
-            accentColor = 0xFFF59E0B.toInt(),
-            onMoved = { dx, dy ->
-                pParams.x = (pParams.x + dx).coerceAtLeast(0)
-                pParams.y = (pParams.y + dy).coerceAtLeast(0)
-                windowManager.updateViewLayout(pointsBoxView, pParams)
-                config = config.copy(
-                    pointsBox = Rect(
-                        pParams.x,
-                        pParams.y,
-                        pParams.x + pParams.width,
-                        pParams.y + pParams.height
-                    )
-                )
-            },
-            onResized = { dw, dh ->
-                pParams.width = (pParams.width + dw).coerceIn(56, 480)
-                pParams.height = (pParams.height + dh).coerceIn(40, 220)
-                windowManager.updateViewLayout(pointsBoxView, pParams)
-                config = config.copy(
-                    pointsBox = Rect(
-                        pParams.x,
-                        pParams.y,
-                        pParams.x + pParams.width,
-                        pParams.y + pParams.height
-                    )
-                )
-            },
-            onInteractionFinished = { calibrationStore.save(config) }
-        )
-        pointsBoxView = ptsView
-        pointsBoxParams = pParams
-        windowManager.addView(ptsView, pParams)
     }
 
     private fun runSinglePreviewRead() {
@@ -597,16 +538,14 @@ class FloatingOverlayService : Service() {
             delay(120L)
             val frame = withContext(Dispatchers.Default) { captureManager.captureFrame() }
             if (frame == null) return@launch
-            val (stats, pts) = withContext(Dispatchers.Default) {
+            val stats = withContext(Dispatchers.Default) {
                 try {
-                    val s = ocrEngine.readAllStats(frame, config.statBoxes)
-                    val p = ocrEngine.readRegion(frame, config.pointsBox)
-                    s to p
+                    ocrEngine.readAllStats(frame, config.statBoxes)
                 } finally {
                     frame.recycle()
                 }
             }
-            updateLiveStatus(RollResult(0, stats, pts, false))
+            updateLiveStatus(RollResult(0, stats, false))
         }
     }
 
@@ -621,9 +560,6 @@ class FloatingOverlayService : Service() {
         scanBoxViews.clear()
         scanBoxParams.clear()
 
-        pointsBoxView?.let { runCatching { windowManager.removeView(it) } }
-        pointsBoxView = null
-        pointsBoxParams = null
     }
 
     private fun readCriteriaFromUi(): RollCriteria {
@@ -632,8 +568,7 @@ class FloatingOverlayService : Service() {
             val min = row.etStatMin.text?.toString()?.trim()?.toIntOrNull()
             bounds[stat] = StatBound(min = min)
         }
-        val pointsMin = panelBinding?.etPointsMin?.text?.toString()?.trim()?.toIntOrNull()
-        return RollCriteria(statBounds = bounds, minTotalPoints = pointsMin)
+        return RollCriteria(statBounds = bounds)
     }
 
     private fun startRolling() {
@@ -653,13 +588,10 @@ class FloatingOverlayService : Service() {
             val v = result.stats[stat]
             statRowBindings[stat]?.tvStatCurrent?.text = v?.toString() ?: "?"
         }
-        binding.tvPointsCurrent.text = result.totalPoints?.toString() ?: "--"
-
         val summary = StatType.ordered.joinToString(" ") { s ->
             "${s.label}:${result.stats[s]?.toString() ?: "?"}"
         }
-        val ptsText = result.totalPoints?.let { " | PTS:$it" } ?: ""
-        binding.tvLiveStatus.text = "Roll #${result.rollCount}\n$summary$ptsText"
+        binding.tvLiveStatus.text = "Roll #${result.rollCount}\n$summary"
         binding.tvPillLabel.text = "#${result.rollCount}"
     }
 
@@ -669,8 +601,7 @@ class FloatingOverlayService : Service() {
             expandedPanel.visibility = View.VISIBLE
             collapsedPill.visibility = View.GONE
             tvLiveStatus.setTextColor(getColor(R.color.accent_green))
-            val ptsText = result.totalPoints?.let { " (PTS: $it)" } ?: ""
-            tvLiveStatus.text = "MATCH FOUND on Roll #${result.rollCount}!$ptsText"
+            tvLiveStatus.text = "MATCH FOUND on Roll #${result.rollCount}!"
         }
         alertUserOnMatch()
     }

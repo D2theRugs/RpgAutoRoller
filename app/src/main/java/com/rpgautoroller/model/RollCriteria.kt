@@ -14,14 +14,11 @@ data class StatBound(
 }
 
 data class RollCriteria(
-    val statBounds: Map<StatType, StatBound> = emptyMap(),
-    val minTotalPoints: Int? = null
+    val statBounds: Map<StatType, StatBound> = emptyMap()
 ) {
-    fun hasAnyCriteria(): Boolean {
-        return minTotalPoints != null || statBounds.values.any { it.isActive }
-    }
+    fun hasAnyCriteria(): Boolean = statBounds.values.any { it.isActive }
 
-    fun evaluate(readStats: Map<StatType, Int?>, readPoints: Int?): Boolean {
+    fun evaluate(readStats: Map<StatType, Int?>): Boolean {
         if (!hasAnyCriteria()) return false
 
         for (stat in StatType.ordered) {
@@ -30,12 +27,6 @@ data class RollCriteria(
                 return false
             }
         }
-
-        if (minTotalPoints != null) {
-            val pts = readPoints ?: return false
-            if (pts < minTotalPoints) return false
-        }
-
         return true
     }
 }
@@ -43,6 +34,5 @@ data class RollCriteria(
 data class RollResult(
     val rollCount: Int,
     val stats: Map<StatType, Int?>,
-    val totalPoints: Int?,
     val matched: Boolean
 )

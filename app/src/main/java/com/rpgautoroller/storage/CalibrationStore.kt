@@ -21,10 +21,6 @@ class CalibrationStore(context: Context) {
                 putInt("${stat.label}_R", rect.right)
                 putInt("${stat.label}_B", rect.bottom)
             }
-            putInt("PTS_L", config.pointsBox.left)
-            putInt("PTS_T", config.pointsBox.top)
-            putInt("PTS_R", config.pointsBox.right)
-            putInt("PTS_B", config.pointsBox.bottom)
             apply()
         }
     }
@@ -50,13 +46,7 @@ class CalibrationStore(context: Context) {
             boxes[stat] = Rect(l, t, r, b)
         }
 
-        val defPts = defaults.pointsBox
-        val pl = prefs.getInt("PTS_L", defPts.left).coerceIn(0, screenWidth - 20)
-        val pt = prefs.getInt("PTS_T", defPts.top).coerceIn(0, screenHeight - 20)
-        val pr = prefs.getInt("PTS_R", defPts.right).coerceIn(pl + 20, screenWidth)
-        val pb = prefs.getInt("PTS_B", defPts.bottom).coerceIn(pt + 20, screenHeight)
-
-        return OverlayConfig(tapTarget, boxes, Rect(pl, pt, pr, pb))
+        return OverlayConfig(tapTarget, boxes)
     }
 
     companion object {
