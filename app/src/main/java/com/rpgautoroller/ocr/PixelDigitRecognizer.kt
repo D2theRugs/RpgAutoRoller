@@ -48,10 +48,10 @@ object PixelDigitRecognizer {
             1,1,0,0,0,0,
             1,1,1,1,1,1
         ),
-        // 3
+        // 3 (Caves of Lore: open top-left, crisp right loops)
         intArrayOf(
-            0,1,1,1,1,0,
-            1,1,0,0,1,1,
+            0,0,1,1,1,0,
+            0,0,0,0,1,1,
             0,0,0,0,1,1,
             0,0,1,1,1,0,
             0,0,0,0,1,1,
@@ -326,14 +326,16 @@ object PixelDigitRecognizer {
             scores[0] -= 0.12f
         }
 
-        // '8' requires closed top-left wall; '3' has open top-left (topLeftFill < 0.25)
-        if (centerFill > 0.45f && topRightFill > 0.35f && botLeftFill > 0.35f && topLeftFill > 0.38f) {
+        // '3' has open top-left (topLeftFill < 0.28); '8' requires closed top-left wall
+        if (topLeftFill < 0.28f && topRightFill > 0.40f && col5Fill > 0.40f) {
+            scores[3] += 0.24f
+            scores[8] -= 0.30f
+            scores[0] -= 0.20f
+            scores[6] -= 0.20f
+            scores[9] -= 0.20f
+        } else if (centerFill > 0.45f && topRightFill > 0.35f && botLeftFill > 0.35f && topLeftFill > 0.38f) {
             scores[8] += 0.14f
             scores[0] -= 0.12f
-        }
-        if (topLeftFill < 0.25f && topRightFill > 0.45f && col5Fill > 0.45f) {
-            scores[3] += 0.16f
-            scores[8] -= 0.14f
         }
 
         var bestDigit = 0

@@ -31,6 +31,8 @@ class ScreenCaptureManager(
     private var imageReader: ImageReader? = null
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
+    private var reusableTightBuffer: java.nio.ByteBuffer? = null
+    private var reusableRowBuf: ByteArray? = null
 
     private val frameLock = Any()
     private var latestBitmap: Bitmap? = null
@@ -111,8 +113,12 @@ class ScreenCaptureManager(
                     if (rowStride == rowBytes) {
                         clean.copyPixelsFromBuffer(buffer)
                     } else {
-                        val tight = java.nio.ByteBuffer.allocate(rowBytes * height)
-                        val rowBuf = ByteArray(rowBytes)
+                        val needed = rowBytes * height
+                        val tight = reusableTightBuffer?.takeIf { it.capacity() == needed }
+                            ?: java.nio.ByteBuffer.allocate(needed).also { reusableTightBuffer = it }
+                        val rowBuf = reusableRowBuf?.takeIf { it.size == rowBytes }
+                            ?: ByteArray(rowBytes).also { reusableRowBuf = it }
+                        tight.clear()
                         for (row in 0 until height) {
                             buffer.position(row * rowStride)
                             buffer.get(rowBuf, 0, rowBytes)

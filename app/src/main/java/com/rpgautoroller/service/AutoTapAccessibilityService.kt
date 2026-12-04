@@ -5,6 +5,7 @@ import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.view.accessibility.AccessibilityEvent
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Lightweight AccessibilityService dedicated to simulating taps on the RANDOMIZE button.
@@ -32,7 +33,7 @@ class AutoTapAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Dispatches a single tap gesture at (x, y) and suspends until completed or cancelled.
+     * Dispatches a single tap gesture at (x, y) and suspends until completed (with 500ms safety timeout).
      */
     suspend fun tap(x: Float, y: Float, durationMs: Long = 25L): Boolean {
         val path = Path().apply { moveTo(x, y) }
@@ -53,7 +54,8 @@ class AutoTapAccessibilityService : AccessibilityService() {
             },
             null
         )
-        return if (dispatched) result.await() else false
+        if (!dispatched) return false
+        return withTimeoutOrNull(500L) { result.await() } ?: false
     }
 
     companion object {
