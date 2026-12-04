@@ -288,18 +288,21 @@ object PixelDigitRecognizer {
 
         // Topological tie-breakers
         val centerFill = (grid[3 * 6 + 2] + grid[3 * 6 + 3] + grid[4 * 6 + 2] + grid[4 * 6 + 3]) / 4f
+        val topLeftFill = (grid[1 * 6 + 0] + grid[1 * 6 + 1] + grid[2 * 6 + 0] + grid[2 * 6 + 1]) / 4f
         val topRightFill = (grid[1 * 6 + 4] + grid[1 * 6 + 5] + grid[2 * 6 + 4] + grid[2 * 6 + 5]) / 4f
         val botLeftFill = (grid[5 * 6 + 0] + grid[5 * 6 + 1] + grid[6 * 6 + 0] + grid[6 * 6 + 1]) / 4f
         val rightEdgeFill = (1..5).sumOf { (grid[it * 6 + 4] + grid[it * 6 + 5]).toDouble() }.toFloat() / 10f
+        val col5Fill = (1..5).sumOf { grid[it * 6 + 5].toDouble() }.toFloat() / 5f
+        val col0MidFill = (2..5).sumOf { grid[it * 6 + 0].toDouble() }.toFloat() / 4f
         val leftSideFill = (1..6).sumOf { (grid[it * 6 + 0] + grid[it * 6 + 1]).toDouble() }.toFloat() / 12f
         val botRowFill = (0..5).sumOf { grid[7 * 6 + it].toDouble() }.toFloat() / 6f
 
-        // '1' has virtually nothing along the right edge (cols 4-5, rows 1-5)
-        if (rightEdgeFill < 0.26f) {
-            scores[1] += 0.20f
-            scores[9] -= 0.18f
-            scores[0] -= 0.18f
-            scores[8] -= 0.18f
+        // Caves of Lore '1': col 5 (rows 1..5) and col 0 (rows 2..5) are both near-zero
+        if (col5Fill < 0.18f && col0MidFill < 0.20f && botRowFill > 0.65f) {
+            scores[1] += 0.24f
+            scores[9] -= 0.20f
+            scores[0] -= 0.20f
+            scores[8] -= 0.20f
         }
 
         // '0' has strong left & right walls and low center (even when narrow like Points: 0)
@@ -315,18 +318,22 @@ object PixelDigitRecognizer {
             scores[0] -= 0.12f
         }
 
-        // '9' has filled top-right, right edge, and center, with empty bottom-left
-        if (centerFill > 0.38f && topRightFill > 0.35f && rightEdgeFill > 0.40f &&
+        // '9' has filled col 5 right edge, top-right, and center, with empty bottom-left
+        if (centerFill > 0.38f && topRightFill > 0.35f && col5Fill > 0.40f &&
             botLeftFill < 0.25f && botRowFill < 0.78f
         ) {
             scores[9] += 0.14f
             scores[0] -= 0.12f
         }
 
-        // '8' has filled center + both top-right and bottom-left
-        if (centerFill > 0.45f && topRightFill > 0.35f && botLeftFill > 0.35f) {
+        // '8' requires closed top-left wall; '3' has open top-left (topLeftFill < 0.25)
+        if (centerFill > 0.45f && topRightFill > 0.35f && botLeftFill > 0.35f && topLeftFill > 0.38f) {
             scores[8] += 0.14f
             scores[0] -= 0.12f
+        }
+        if (topLeftFill < 0.25f && topRightFill > 0.45f && col5Fill > 0.45f) {
+            scores[3] += 0.16f
+            scores[8] -= 0.14f
         }
 
         var bestDigit = 0
