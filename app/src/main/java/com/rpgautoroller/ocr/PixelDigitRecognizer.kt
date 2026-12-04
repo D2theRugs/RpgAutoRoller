@@ -140,6 +140,7 @@ object PixelDigitRecognizer {
         source.getPixels(pixels, 0, w, left, top, w, h)
 
         val valArr = IntArray(w * h)
+        val hist = IntArray(256)
         var minVal = 255
         var maxVal = 0
         for (i in pixels.indices) {
@@ -149,6 +150,7 @@ object PixelDigitRecognizer {
             val b = c and 0xFF
             val v = maxOf(r, maxOf(g, b))
             valArr[i] = v
+            hist[v]++
             if (v < minVal) minVal = v
             if (v > maxVal) maxVal = v
         }
@@ -156,7 +158,8 @@ object PixelDigitRecognizer {
         val contrast = maxVal - minVal
         if (contrast < 45 || maxVal < 130) return null
 
-        val threshold = (maxVal - contrast * 0.40f).toInt().coerceIn(110, 215)
+        val otsu = computeOtsuThreshold(hist, pixels.size)
+        val threshold = otsu.coerceIn(120, 185)
         val mask = BooleanArray(w * h) { valArr[it] >= threshold }
 
         // Strip any horizontal or vertical stone-frame border lines inside the outer edges
@@ -287,32 +290,43 @@ object PixelDigitRecognizer {
         val centerFill = (grid[3 * 6 + 2] + grid[3 * 6 + 3] + grid[4 * 6 + 2] + grid[4 * 6 + 3]) / 4f
         val topRightFill = (grid[1 * 6 + 4] + grid[1 * 6 + 5] + grid[2 * 6 + 4] + grid[2 * 6 + 5]) / 4f
         val botLeftFill = (grid[5 * 6 + 0] + grid[5 * 6 + 1] + grid[6 * 6 + 0] + grid[6 * 6 + 1]) / 4f
-        val midRightFill = (grid[3 * 6 + 4] + grid[3 * 6 + 5] + grid[4 * 6 + 4] + grid[4 * 6 + 5]) / 4f
+        val rightEdgeFill = (1..5).sumOf { (grid[it * 6 + 4] + grid[it * 6 + 5]).toDouble() }.toFloat() / 10f
+        val leftSideFill = (1..6).sumOf { (grid[it * 6 + 0] + grid[it * 6 + 1]).toDouble() }.toFloat() / 12f
         val botRowFill = (0..5).sumOf { grid[7 * 6 + it].toDouble() }.toFloat() / 6f
 
-        if (centerFill < 0.22f && topRightFill > 0.35f && botLeftFill > 0.35f) {
-            scores[0] += 0.14f
-            scores[8] -= 0.10f
+        // '1' has virtually nothing along the right edge (cols 4-5, rows 1-5)
+        if (rightEdgeFill < 0.26f) {
+            scores[1] += 0.20f
+            scores[9] -= 0.18f
+            scores[0] -= 0.18f
+            scores[8] -= 0.18f
         }
-        if (centerFill > 0.40f && topRightFill < 0.25f && botLeftFill > 0.35f) {
-            scores[6] += 0.14f
+
+        // '0' has strong left & right walls and low center (even when narrow like Points: 0)
+        if (centerFill < 0.36f && leftSideFill > 0.48f && rightEdgeFill > 0.42f) {
+            scores[0] += 0.18f
+            scores[9] -= 0.14f
+            scores[8] -= 0.12f
+        }
+
+        // '6' has open top-right and filled bottom-left + center
+        if (centerFill > 0.38f && topRightFill < 0.28f && botLeftFill > 0.35f) {
+            scores[6] += 0.16f
             scores[0] -= 0.12f
         }
-        // Only boost '9' when right-middle stroke is present and bottom row isn't a solid '1'/'2' base
-        if (centerFill > 0.40f && topRightFill > 0.35f && botLeftFill < 0.25f &&
-            midRightFill > 0.35f && botRowFill < 0.78f
+
+        // '9' has filled top-right, right edge, and center, with empty bottom-left
+        if (centerFill > 0.38f && topRightFill > 0.35f && rightEdgeFill > 0.40f &&
+            botLeftFill < 0.25f && botRowFill < 0.78f
         ) {
             scores[9] += 0.14f
             scores[0] -= 0.12f
         }
+
+        // '8' has filled center + both top-right and bottom-left
         if (centerFill > 0.45f && topRightFill > 0.35f && botLeftFill > 0.35f) {
-            scores[8] += 0.12f
+            scores[8] += 0.14f
             scores[0] -= 0.12f
-        }
-        // Caves of Lore serif '1': solid bottom base + empty right-middle
-        if (midRightFill < 0.22f && botRowFill > 0.72f) {
-            scores[1] += 0.18f
-            scores[9] -= 0.15f
         }
 
         var bestDigit = 0
@@ -325,5 +339,34 @@ object PixelDigitRecognizer {
         }
 
         return if (bestScore >= 0.55f) bestDigit else null
+    }
+
+    private fun computeOtsuThreshold(histogram: IntArray, total: Int): Int {
+        var sum = 0L
+        for (t in 0..255) sum += t.toLong() * histogram[t]
+
+        var sumB = 0L
+        var wB = 0
+        var maxVariance = -1.0
+        var bestThreshold = 150
+
+        for (t in 0..255) {
+            wB += histogram[t]
+            if (wB == 0) continue
+            val wF = total - wB
+            if (wF == 0) break
+
+            sumB += t.toLong() * histogram[t]
+            val mB = sumB.toDouble() / wB
+            val mF = (sum - sumB).toDouble() / wF
+            val diff = mB - mF
+            val variance = wB.toDouble() * wF.toDouble() * diff * diff
+
+            if (variance > maxVariance) {
+                maxVariance = variance
+                bestThreshold = t
+            }
+        }
+        return bestThreshold
     }
 }
