@@ -5,16 +5,15 @@ import android.graphics.Rect
 import kotlin.math.abs
 
 /**
- * Fast, deterministic recognizer tailored for white pixel-art digits on a dark box.
- * Falls back to null if foreground contrast is too low or glyph confidence is ambiguous,
- * allowing OcrEngine to fall back to ML Kit.
+ * Fast, deterministic recognizer tailored for bright cyan/red/white pixel-art digits
+ * on a dark box. Strips any captured box-frame borders before segmenting digits so
+ * double-digit numbers ('10', '11', etc.) never merge into '0'.
  */
 object PixelDigitRecognizer {
 
     private const val GRID_W = 6
     private const val GRID_H = 8
 
-    // Canonical 6x8 binary templates for pixel-art digits 0..9
     private val templates: Array<IntArray> = arrayOf(
         // 0
         intArrayOf(
@@ -27,7 +26,7 @@ object PixelDigitRecognizer {
             1,1,0,0,1,1,
             0,1,1,1,1,0
         ),
-        // 1
+        // 1 (Caves of Lore serif '1': top-left hook, center-right stem, wide bottom base)
         intArrayOf(
             0,0,1,1,0,0,
             0,1,1,1,0,0,
@@ -93,16 +92,16 @@ object PixelDigitRecognizer {
             1,1,0,0,1,1,
             0,1,1,1,1,0
         ),
-        // 7
+        // 7 (Caves of Lore hooked '7')
         intArrayOf(
             1,1,1,1,1,1,
-            0,0,0,0,1,1,
-            0,0,0,1,1,0,
+            1,1,0,0,1,1,
+            1,0,0,1,1,0,
             0,0,1,1,0,0,
             0,0,1,1,0,0,
-            0,0,1,1,0,0,
-            0,0,1,1,0,0,
-            0,0,1,1,0,0
+            0,0,1,0,0,0,
+            0,0,1,0,0,0,
+            0,0,1,0,0,0
         ),
         // 8
         intArrayOf(
@@ -140,32 +139,30 @@ object PixelDigitRecognizer {
         val pixels = IntArray(w * h)
         source.getPixels(pixels, 0, w, left, top, w, h)
 
-        val lum = IntArray(w * h)
-        var minLum = 255
-        var maxLum = 0
+        val valArr = IntArray(w * h)
+        var minVal = 255
+        var maxVal = 0
         for (i in pixels.indices) {
             val c = pixels[i]
             val r = (c shr 16) and 0xFF
             val g = (c shr 8) and 0xFF
             val b = c and 0xFF
-            val l = maxOf(r, maxOf(g, b))
-            lum[i] = l
-            if (l < minLum) minLum = l
-            if (l > maxLum) maxLum = l
+            val v = maxOf(r, maxOf(g, b))
+            valArr[i] = v
+            if (v < minVal) minVal = v
+            if (v > maxVal) maxVal = v
         }
 
-        // Require clear contrast between dark box and bright white pixel digits
-        val contrast = maxLum - minLum
-        if (contrast < 45 || maxLum < 130) return null
+        val contrast = maxVal - minVal
+        if (contrast < 45 || maxVal < 130) return null
 
-        // Bright-biased threshold ignores medium-gray box borders
-        val threshold = (maxLum - contrast * 0.38f).toInt().coerceIn(110, 220)
-        val mask = BooleanArray(w * h) { lum[it] >= threshold }
+        val threshold = (maxVal - contrast * 0.40f).toInt().coerceIn(110, 215)
+        val mask = BooleanArray(w * h) { valArr[it] >= threshold }
 
-        // Strip 1px outer frame lines if they are >75% lit (box border artifacts)
+        // Strip any horizontal or vertical stone-frame border lines inside the outer edges
         stripBorderLines(mask, w, h)
 
-        // Segment individual digit columns via vertical projection
+        // Segment digits by vertical projection
         val colHasInk = BooleanArray(w)
         for (x in 0 until w) {
             var count = 0
@@ -192,7 +189,6 @@ object PixelDigitRecognizer {
 
         val sb = StringBuilder()
         for (xRange in digitRanges) {
-            // Find tight vertical bounds for this digit slice
             var yTop = h
             var yBot = -1
             var inkCount = 0
@@ -209,30 +205,39 @@ object PixelDigitRecognizer {
             val gw = xRange.last - xRange.first + 1
             val gh = yBot - yTop + 1
 
-            // Filter out tiny noise specks (<30% of box height)
-            if (gh < (h * 0.30f).toInt().coerceAtLeast(5)) continue
+            // Filter out tiny speckles (<32% of box height)
+            if (gh < (h * 0.32f).toInt().coerceAtLeast(5)) continue
             if (inkCount < 6) continue
 
             val digit = classifyGlyph(mask, w, xRange.first, yTop, gw, gh) ?: return null
             sb.append(digit)
         }
 
-        val parsed = sb.toString().toIntOrNull() ?: return null
-        return parsed
+        return sb.toString().toIntOrNull()
     }
 
+    /**
+     * Clears horizontal border lines in the top/bottom 22% of the crop and vertical
+     * border lines in the left/right 15% of the crop so game frame lines never merge
+     * adjacent digits (e.g. '11' or '10' merging into '0').
+     */
     private fun stripBorderLines(mask: BooleanArray, w: Int, h: Int) {
-        for (y in listOf(0, h - 1)) {
+        val edgeY = (h * 0.22f).toInt().coerceAtLeast(2)
+        for (y in 0 until h) {
+            if (y >= edgeY && y < h - edgeY) continue
             var cnt = 0
             for (x in 0 until w) if (mask[y * w + x]) cnt++
-            if (cnt > w * 0.70f) {
+            if (cnt > w * 0.58f) {
                 for (x in 0 until w) mask[y * w + x] = false
             }
         }
-        for (x in listOf(0, w - 1)) {
+
+        val edgeX = (w * 0.15f).toInt().coerceAtLeast(2)
+        for (x in 0 until w) {
+            if (x >= edgeX && x < w - edgeX) continue
             var cnt = 0
             for (y in 0 until h) if (mask[y * w + x]) cnt++
-            if (cnt > h * 0.70f) {
+            if (cnt > h * 0.65f) {
                 for (y in 0 until h) mask[y * w + x] = false
             }
         }
@@ -247,10 +252,8 @@ object PixelDigitRecognizer {
         gh: Int
     ): Int? {
         val aspect = gw.toFloat() / gh.toFloat()
-        // Narrow vertical bar is almost certainly '1'
         if (aspect <= 0.44f) return 1
 
-        // Resample glyph into normalized 6x8 grid
         val grid = FloatArray(GRID_W * GRID_H)
         for (gy in 0 until GRID_H) {
             val sy0 = y0 + (gy * gh) / GRID_H
@@ -270,22 +273,21 @@ object PixelDigitRecognizer {
             }
         }
 
-        // Score against each 6x8 template
         val scores = FloatArray(10)
         for (d in 0..9) {
             val tmpl = templates[d]
             var diff = 0f
             for (i in 0 until GRID_W * GRID_H) {
-                val target = tmpl[i].toFloat()
-                diff += abs(grid[i] - target)
+                diff += abs(grid[i] - tmpl[i].toFloat())
             }
             scores[d] = 1f - (diff / (GRID_W * GRID_H))
         }
 
-        // Topological tie-breakers for 0 / 6 / 8 / 9 (the classic pixel-font confusions)
+        // Topological tie-breakers
         val centerFill = (grid[3 * 6 + 2] + grid[3 * 6 + 3] + grid[4 * 6 + 2] + grid[4 * 6 + 3]) / 4f
         val topRightFill = (grid[1 * 6 + 4] + grid[1 * 6 + 5] + grid[2 * 6 + 4] + grid[2 * 6 + 5]) / 4f
         val botLeftFill = (grid[5 * 6 + 0] + grid[5 * 6 + 1] + grid[6 * 6 + 0] + grid[6 * 6 + 1]) / 4f
+        val midRightEmpty = (grid[3 * 6 + 4] + grid[3 * 6 + 5] + grid[4 * 6 + 4] + grid[4 * 6 + 5]) / 4f
 
         if (centerFill < 0.22f && topRightFill > 0.35f && botLeftFill > 0.35f) {
             scores[0] += 0.14f
@@ -303,6 +305,10 @@ object PixelDigitRecognizer {
             scores[8] += 0.12f
             scores[0] -= 0.12f
         }
+        // Serif '1' has empty right-middle and solid center stem
+        if (midRightEmpty < 0.18f && centerFill > 0.45f) {
+            scores[1] += 0.14f
+        }
 
         var bestDigit = 0
         var bestScore = -1f
@@ -313,6 +319,6 @@ object PixelDigitRecognizer {
             }
         }
 
-        return if (bestScore >= 0.56f) bestDigit else null
+        return if (bestScore >= 0.55f) bestDigit else null
     }
 }
