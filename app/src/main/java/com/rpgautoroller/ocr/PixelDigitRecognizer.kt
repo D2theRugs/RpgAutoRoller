@@ -287,7 +287,8 @@ object PixelDigitRecognizer {
         val centerFill = (grid[3 * 6 + 2] + grid[3 * 6 + 3] + grid[4 * 6 + 2] + grid[4 * 6 + 3]) / 4f
         val topRightFill = (grid[1 * 6 + 4] + grid[1 * 6 + 5] + grid[2 * 6 + 4] + grid[2 * 6 + 5]) / 4f
         val botLeftFill = (grid[5 * 6 + 0] + grid[5 * 6 + 1] + grid[6 * 6 + 0] + grid[6 * 6 + 1]) / 4f
-        val midRightEmpty = (grid[3 * 6 + 4] + grid[3 * 6 + 5] + grid[4 * 6 + 4] + grid[4 * 6 + 5]) / 4f
+        val midRightFill = (grid[3 * 6 + 4] + grid[3 * 6 + 5] + grid[4 * 6 + 4] + grid[4 * 6 + 5]) / 4f
+        val botRowFill = (0..5).sumOf { grid[7 * 6 + it].toDouble() }.toFloat() / 6f
 
         if (centerFill < 0.22f && topRightFill > 0.35f && botLeftFill > 0.35f) {
             scores[0] += 0.14f
@@ -297,7 +298,10 @@ object PixelDigitRecognizer {
             scores[6] += 0.14f
             scores[0] -= 0.12f
         }
-        if (centerFill > 0.40f && topRightFill > 0.35f && botLeftFill < 0.25f) {
+        // Only boost '9' when right-middle stroke is present and bottom row isn't a solid '1'/'2' base
+        if (centerFill > 0.40f && topRightFill > 0.35f && botLeftFill < 0.25f &&
+            midRightFill > 0.35f && botRowFill < 0.78f
+        ) {
             scores[9] += 0.14f
             scores[0] -= 0.12f
         }
@@ -305,9 +309,10 @@ object PixelDigitRecognizer {
             scores[8] += 0.12f
             scores[0] -= 0.12f
         }
-        // Serif '1' has empty right-middle and solid center stem
-        if (midRightEmpty < 0.18f && centerFill > 0.45f) {
-            scores[1] += 0.14f
+        // Caves of Lore serif '1': solid bottom base + empty right-middle
+        if (midRightFill < 0.22f && botRowFill > 0.72f) {
+            scores[1] += 0.18f
+            scores[9] -= 0.15f
         }
 
         var bestDigit = 0

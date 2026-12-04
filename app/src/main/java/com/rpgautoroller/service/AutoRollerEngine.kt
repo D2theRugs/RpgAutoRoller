@@ -10,6 +10,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -17,8 +19,9 @@ import kotlinx.coroutines.withContext
 
 /**
  * Runs the core loop:
- * Tap RANDOMIZE -> wait for slider delay -> capture & OCR 6 stat regions ->
- * stop immediately and alert if all active criteria are met; otherwise repeat.
+ * Tap RANDOMIZE -> wait for slider delay (100ms-2000ms for 30+ FPS) ->
+ * capture & OCR 6 stat regions + Points box -> double-verify on match ->
+ * stop immediately and alert; otherwise repeat.
  */
 class AutoRollerEngine(
     private val scope: CoroutineScope,
@@ -66,7 +69,8 @@ class AutoRollerEngine(
 
                     val config = configProvider()
                     val criteria = criteriaProvider()
-                    val delayMs = delayMsProvider().coerceIn(25L, 2000L)
+                    // Cap fastest speed at 100ms so 30+ FPS games always finish rendering
+                    val delayMs = delayMsProvider().coerceIn(100L, 2000L)
 
                     val seqBeforeTap = captureManager.currentFrameSequence()
 
@@ -77,37 +81,50 @@ class AutoRollerEngine(
                     )
                     rollCount++
 
-                    // 2. Wait for the user-configured slider delay
+                    // 2. Wait for the game to render the new roll
                     delay(delayMs)
 
-                    // 3. Capture fresh post-tap screen frame & OCR the 6 stat boxes
-                    val frame = captureManager.captureFrame(minSequence = seqBeforeTap + 1L, waitTimeoutMs = delayMs.coerceIn(75L, 250L))
+                    // 3. Capture settled frame & OCR stats + Points box
+                    val frame = captureManager.captureFrame(
+                        minSequence = seqBeforeTap + 1L,
+                        waitTimeoutMs = 200L
+                    )
                     if (frame == null) {
                         withContext(Dispatchers.Main) {
                             onError("Screen capture frame unavailable.")
                         }
-                        delay(250L)
+                        delay(200L)
                         continue
                     }
 
-                    val stats = try {
-                        ocrEngine.readAllStats(frame, config.statBoxes)
+                    var (stats, points) = try {
+                        readStatsAndPoints(frame, config)
                     } finally {
                         frame.recycle()
                     }
 
-                    val allRead = StatType.ordered.all { stats[it] != null }
-                    val totalPoints = if (allRead) {
-                        StatType.ordered.sumOf { stats[it] ?: 0 }
-                    } else {
-                        null
+                    var matched = criteria.evaluate(stats, points)
+
+                    // 4. Double-verify on match after 120ms so we never stop on a mid-render frame
+                    if (matched) {
+                        delay(120L)
+                        val verifyFrame = captureManager.captureFrame(minSequence = 0L, waitTimeoutMs = 140L)
+                        if (verifyFrame != null) {
+                            val verified = try {
+                                readStatsAndPoints(verifyFrame, config)
+                            } finally {
+                                verifyFrame.recycle()
+                            }
+                            stats = verified.first
+                            points = verified.second
+                            matched = criteria.evaluate(stats, points)
+                        }
                     }
 
-                    val matched = criteria.evaluate(stats)
                     val result = RollResult(
                         rollCount = rollCount,
                         stats = stats,
-                        totalPoints = totalPoints,
+                        totalPoints = points,
                         matched = matched
                     )
 
@@ -115,7 +132,6 @@ class AutoRollerEngine(
                         onRollUpdate(result)
                     }
 
-                    // 4. Stop immediately & alert on match
                     if (matched) {
                         withContext(Dispatchers.Main) {
                             onMatchFound(result)
@@ -131,6 +147,15 @@ class AutoRollerEngine(
                 }
             }
         }
+    }
+
+    private suspend fun readStatsAndPoints(
+        frame: android.graphics.Bitmap,
+        config: OverlayConfig
+    ): Pair<Map<StatType, Int?>, Int?> = coroutineScope {
+        val statsDeferred = async { ocrEngine.readAllStats(frame, config.statBoxes) }
+        val ptsDeferred = async { ocrEngine.readRegion(frame, config.pointsBox) }
+        statsDeferred.await() to ptsDeferred.await()
     }
 
     fun stop() {

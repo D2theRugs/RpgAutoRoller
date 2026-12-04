@@ -6,32 +6,31 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.view.MotionEvent
 import android.view.View
-import com.rpgautoroller.model.StatType
 
 /**
- * Draggable and resizable translucent OCR scan box overlay labeled with its stat
- * (STR, AGI, SPI, MND, RES, or SPD). Drag the body to move; drag the bottom-right
- * corner handle to resize.
+ * Draggable and resizable translucent OCR scan box overlay labeled with its target
+ * (STR, AGI, SPI, MND, RES, SPD, or PTS). Drag body to move; drag bottom-right corner to resize.
  */
 class ResizableScanBoxView(
     context: Context,
-    val stat: StatType,
+    private val label: String,
+    accentColor: Int,
     private val onMoved: (dx: Int, dy: Int) -> Unit,
     private val onResized: (dw: Int, dh: Int) -> Unit,
     private val onInteractionFinished: () -> Unit
 ) : View(context) {
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = (stat.accentColor and 0x00FFFFFF) or 0x2E000000
+        color = (accentColor and 0x00FFFFFF) or 0x2E000000
         style = Paint.Style.FILL
     }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = stat.accentColor
+        color = accentColor
         style = Paint.Style.STROKE
         strokeWidth = 4f
     }
     private val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = stat.accentColor
+        color = accentColor
         style = Paint.Style.FILL
     }
     private val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -58,12 +57,10 @@ class ResizableScanBoxView(
         canvas.drawRect(2f, 2f, w - 2f, h - 2f, fillPaint)
         canvas.drawRect(2f, 2f, w - 2f, h - 2f, borderPaint)
 
-        // Top-left stat badge
-        val badgeW = badgeTextPaint.measureText(stat.label) + 12f
+        val badgeW = badgeTextPaint.measureText(label) + 12f
         canvas.drawRect(2f, 2f, badgeW, 28f, badgeBgPaint)
-        canvas.drawText(stat.label, 8f, 22f, badgeTextPaint)
+        canvas.drawText(label, 8f, 22f, badgeTextPaint)
 
-        // Bottom-right resize handle indicator
         val handleVisual = 16f
         canvas.drawRect(w - handleVisual, h - handleVisual, w - 2f, h - 2f, handlePaint)
     }

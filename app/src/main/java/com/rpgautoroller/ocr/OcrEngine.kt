@@ -20,7 +20,8 @@ import kotlin.math.abs
 data class AutoDetectResult(
     val config: OverlayConfig,
     val detectedRandomize: Boolean,
-    val detectedStats: Set<StatType>
+    val detectedStats: Set<StatType>,
+    val detectedPoints: Boolean
 )
 
 class OcrEngine {
@@ -39,6 +40,41 @@ class OcrEngine {
     /**
      * Runs up to 3 preprocessing passes per stat box and picks the consensus value.
      */
+    suspend fun readRegion(screenBitmap: Bitmap, rect: Rect): Int? {
+        val pixelGuess = PixelDigitRecognizer.recognize(screenBitmap, rect)
+        if (pixelGuess != null) return pixelGuess
+
+        val readings = mutableListOf<Int>()
+        for (pass in ocrPasses) {
+            val processed = ImagePreprocessor.cropAndPreprocess(
+                source = screenBitmap,
+                region = rect,
+                binaryThreshold = pass.binary,
+                scaleFactor = pass.scale,
+                trimPercent = pass.trim
+            ) ?: continue
+
+            try {
+                val result = recognizer.process(InputImage.fromBitmap(processed, 0)).await()
+                val value = parseStatNumber(result.text)
+                if (value != null) {
+                    readings.add(value)
+                    if (readings.count { it == value } >= 2) return value
+                }
+            } catch (_: Exception) {
+                // Try next pass
+            } finally {
+                processed.recycle()
+            }
+        }
+
+        return readings
+            .groupingBy { it }
+            .eachCount()
+            .maxByOrNull { it.value }
+            ?.key
+    }
+
     suspend fun readAllStats(
         screenBitmap: Bitmap,
         statBoxes: Map<StatType, Rect>
@@ -46,47 +82,7 @@ class OcrEngine {
         val deferred = StatType.ordered.map { stat ->
             async(Dispatchers.Default) {
                 val rect = statBoxes[stat] ?: return@async stat to null
-
-                // Fast primary path: deterministic pixel-art digit segmentation & classifier
-                val pixelGuess = PixelDigitRecognizer.recognize(screenBitmap, rect)
-                if (pixelGuess != null) {
-                    return@async stat to pixelGuess
-                }
-
-                // Fallback path: 3-pass ML Kit OCR
-                val readings = mutableListOf<Int>()
-
-                for (pass in ocrPasses) {
-                    val processed = ImagePreprocessor.cropAndPreprocess(
-                        source = screenBitmap,
-                        region = rect,
-                        binaryThreshold = pass.binary,
-                        scaleFactor = pass.scale,
-                        trimPercent = pass.trim
-                    ) ?: continue
-
-                    try {
-                        val result = recognizer.process(InputImage.fromBitmap(processed, 0)).await()
-                        val value = parseStatNumber(result.text)
-                        if (value != null) {
-                            readings.add(value)
-                            if (readings.count { it == value } >= 2) {
-                                return@async stat to value
-                            }
-                        }
-                    } catch (_: Exception) {
-                        // Try next pass
-                    } finally {
-                        processed.recycle()
-                    }
-                }
-
-                val best = readings
-                    .groupingBy { it }
-                    .eachCount()
-                    .maxByOrNull { it.value }
-                    ?.key
-                stat to best
+                stat to readRegion(screenBitmap, rect)
             }
         }
         deferred.awaitAll().toMap()
@@ -219,10 +215,44 @@ class OcrEngine {
             detectedBoxes.forEach { (k, v) -> finalBoxes[k] = v }
         }
 
+        // Locate the top "Points:" counter box
+        var pointsBox = Rect(fallbackConfig.pointsBox)
+        var detectedPoints = false
+        val ptsLabel = elements.firstOrNull { el ->
+            val box = el.boundingBox ?: return@firstOrNull false
+            if (box.top > screenBitmap.height * 0.30f) return@firstOrNull false
+            val clean = el.text.uppercase().replace(Regex("[^A-Z]"), "")
+            clean.contains("POINT") || clean == "PTS"
+        }
+        ptsLabel?.boundingBox?.let { labelBox ->
+            val ptsNumBox = numericElements
+                .mapNotNull { it.boundingBox }
+                .filter { numBox ->
+                    val sameRow = abs(numBox.centerY() - labelBox.centerY()) <= (labelBox.height() * 1.1f)
+                    val toTheRight = numBox.left >= labelBox.right - 8 &&
+                        numBox.left <= labelBox.right + (labelBox.width() * 3.5f)
+                    sameRow && toTheRight
+                }
+                .minByOrNull { it.left }
+
+            if (ptsNumBox != null) {
+                val padX = (ptsNumBox.width() * 0.40f).toInt().coerceAtLeast(18)
+                val padY = (ptsNumBox.height() * 0.25f).toInt().coerceAtLeast(10)
+                pointsBox = Rect(
+                    (ptsNumBox.left - padX).coerceAtLeast(0),
+                    (ptsNumBox.top - padY).coerceAtLeast(0),
+                    (ptsNumBox.right + padX).coerceAtMost(screenBitmap.width),
+                    (ptsNumBox.bottom + padY).coerceAtMost(screenBitmap.height)
+                )
+                detectedPoints = true
+            }
+        }
+
         return AutoDetectResult(
-            config = OverlayConfig(randomizePoint, finalBoxes),
+            config = OverlayConfig(randomizePoint, finalBoxes, pointsBox),
             detectedRandomize = detectedRandomize,
-            detectedStats = detectedStats
+            detectedStats = detectedStats,
+            detectedPoints = detectedPoints
         )
     }
 
