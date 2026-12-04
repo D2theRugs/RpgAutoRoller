@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">RPG Auto-Roller</string>
+    <string name="accessibility_service_label">RPG Auto-Roller Tapper</string>
+    <string name="accessibility_service_description">Simulates taps on the RANDOMIZE button during character stat rolling. Does not read personal data.</string>
+    <string name="notification_channel_name">Auto-Roller Overlay</string>
+    <string name="notification_title">RPG Auto-Roller Active</string>
+    <string name="notification_text">Floating stat roller overlay is running.</string>
+</resources>
