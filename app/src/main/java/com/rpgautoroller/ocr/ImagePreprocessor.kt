@@ -3,24 +3,42 @@ package com.rpgautoroller.ocr
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.Typeface
 
 /**
  * Prepares cropped stat-box bitmaps for ML Kit Text Recognition:
- * - Upscales 4x so small pixel-art numbers meet ML Kit's minimum glyph height.
- * - Produces both a smooth inverted-grayscale pass (best for ML Kit's neural model)
- *   and a hard binary-thresholded pass as fallback, each with a 32px white quiet-zone border.
+ * - Optional inner-margin trim strips dark box borders that can look like '1'.
+ * - Upscales 4x-5x so small pixel-art digits meet ML Kit's minimum glyph height.
+ * - Prepends a crisp "VAL: " anchor in sans-serif black on the white canvas so ML Kit's
+ *   text-line detector never discards isolated 1- or 2-digit numbers.
  */
 object ImagePreprocessor {
 
-    private const val SCALE_FACTOR = 4
-    private const val BORDER_PADDING_PX = 32
+    private const val BORDER_PADDING_PX = 28
+    private const val ANCHOR_TEXT = "VAL:"
 
-    fun cropAndPreprocess(source: Bitmap, region: Rect, binaryThreshold: Boolean = false): Bitmap? {
-        val left = region.left.coerceIn(0, source.width - 1)
-        val top = region.top.coerceIn(0, source.height - 1)
-        val right = region.right.coerceIn(left + 1, source.width)
-        val bottom = region.bottom.coerceIn(top + 1, source.height)
+    private val anchorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.BLACK
+        typeface = Typeface.MONOSPACE
+        isFakeBoldText = true
+    }
+
+    fun cropAndPreprocess(
+        source: Bitmap,
+        region: Rect,
+        binaryThreshold: Boolean = false,
+        scaleFactor: Int = 4,
+        trimPercent: Float = 0f
+    ): Bitmap? {
+        val trimX = (region.width() * trimPercent).toInt()
+        val trimY = (region.height() * trimPercent).toInt()
+
+        val left = (region.left + trimX).coerceIn(0, source.width - 1)
+        val top = (region.top + trimY).coerceIn(0, source.height - 1)
+        val right = (region.right - trimX).coerceIn(left + 1, source.width)
+        val bottom = (region.bottom - trimY).coerceIn(top + 1, source.height)
         val cropW = right - left
         val cropH = bottom - top
         if (cropW < 4 || cropH < 4) return null
@@ -28,9 +46,9 @@ object ImagePreprocessor {
         val cropped = Bitmap.createBitmap(source, left, top, cropW, cropH)
         val upscaled = Bitmap.createScaledBitmap(
             cropped,
-            cropW * SCALE_FACTOR,
-            cropH * SCALE_FACTOR,
-            !binaryThreshold // Smooth bilinear for primary pass; sharp nearest-neighbor for binary fallback
+            cropW * scaleFactor,
+            cropH * scaleFactor,
+            !binaryThreshold
         )
         if (upscaled !== cropped) {
             cropped.recycle()
@@ -68,7 +86,6 @@ object ImagePreprocessor {
                 pixels[i] = if (luminance[i] >= threshold) Color.BLACK else Color.WHITE
             }
         } else {
-            // High-contrast inverted grayscale: bright white digits -> dark ink on pure white
             val span = (maxLum - minLum).coerceAtLeast(1)
             for (i in pixels.indices) {
                 val norm = ((luminance[i] - minLum) * 255) / span
@@ -81,14 +98,27 @@ object ImagePreprocessor {
         val processed = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         processed.setPixels(pixels, 0, w, 0, 0, w, h)
 
-        val padded = Bitmap.createBitmap(
-            w + BORDER_PADDING_PX * 2,
-            h + BORDER_PADDING_PX * 2,
-            Bitmap.Config.ARGB_8888
-        )
+        // Size anchor text to match the cropped stat row height
+        anchorPaint.textSize = (h * 0.62f).coerceIn(32f, 96f)
+        val anchorWidth = anchorPaint.measureText(ANCHOR_TEXT).toInt()
+        val gapPx = 18
+
+        val totalWidth = BORDER_PADDING_PX + anchorWidth + gapPx + w + BORDER_PADDING_PX
+        val totalHeight = h + BORDER_PADDING_PX * 2
+
+        val padded = Bitmap.createBitmap(totalWidth, totalHeight, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(padded)
         canvas.drawColor(Color.WHITE)
-        canvas.drawBitmap(processed, BORDER_PADDING_PX.toFloat(), BORDER_PADDING_PX.toFloat(), null)
+
+        val fm = anchorPaint.fontMetrics
+        val textCenterY = totalHeight / 2f - (fm.ascent + fm.descent) / 2f
+        canvas.drawText(ANCHOR_TEXT, BORDER_PADDING_PX.toFloat(), textCenterY, anchorPaint)
+        canvas.drawBitmap(
+            processed,
+            (BORDER_PADDING_PX + anchorWidth + gapPx).toFloat(),
+            BORDER_PADDING_PX.toFloat(),
+            null
+        )
         processed.recycle()
 
         return padded

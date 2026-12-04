@@ -28,9 +28,16 @@ class OcrEngine {
     private val recognizer: TextRecognizer =
         TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
+    private data class PassSpec(val binary: Boolean, val scale: Int, val trim: Float)
+
+    private val ocrPasses = listOf(
+        PassSpec(binary = false, scale = 4, trim = 0f),
+        PassSpec(binary = true, scale = 4, trim = 0f),
+        PassSpec(binary = true, scale = 5, trim = 0.08f)
+    )
+
     /**
-     * Crops, preprocesses (2x upscale + high-contrast grayscale threshold), and runs
-     * ML Kit OCR in parallel across all 6 stat boxes.
+     * Runs up to 3 preprocessing passes per stat box and picks the consensus value.
      */
     suspend fun readAllStats(
         screenBitmap: Bitmap,
@@ -39,21 +46,39 @@ class OcrEngine {
         val deferred = StatType.ordered.map { stat ->
             async(Dispatchers.Default) {
                 val rect = statBoxes[stat] ?: return@async stat to null
-                var parsed: Int? = null
-                for (binary in listOf(false, true)) {
-                    val processed = ImagePreprocessor.cropAndPreprocess(screenBitmap, rect, binary)
-                        ?: continue
+                val readings = mutableListOf<Int>()
+
+                for (pass in ocrPasses) {
+                    val processed = ImagePreprocessor.cropAndPreprocess(
+                        source = screenBitmap,
+                        region = rect,
+                        binaryThreshold = pass.binary,
+                        scaleFactor = pass.scale,
+                        trimPercent = pass.trim
+                    ) ?: continue
+
                     try {
                         val result = recognizer.process(InputImage.fromBitmap(processed, 0)).await()
-                        parsed = parseStatNumber(result.text)
-                        if (parsed != null) break
+                        val value = parseStatNumber(result.text)
+                        if (value != null) {
+                            readings.add(value)
+                            if (readings.count { it == value } >= 2) {
+                                return@async stat to value
+                            }
+                        }
                     } catch (_: Exception) {
                         // Try next pass
                     } finally {
                         processed.recycle()
                     }
                 }
-                stat to parsed
+
+                val best = readings
+                    .groupingBy { it }
+                    .eachCount()
+                    .maxByOrNull { it.value }
+                    ?.key
+                stat to best
             }
         }
         deferred.awaitAll().toMap()
@@ -61,7 +86,8 @@ class OcrEngine {
 
     /**
      * Scans the full landscape screen via ML Kit OCR to automatically locate the
-     * "RANDOMIZE" button and the 6 stat number boxes (STR, AGI, SPI, MND, RES, SPD).
+     * "RANDOMIZE" button and the 6 stat number boxes (STR, AGI, SPI, MND, RES, SPD),
+     * then snaps/interpolates any outlier or missing box to the vertical stat column.
      */
     suspend fun autoDetectLayout(
         screenBitmap: Bitmap,
@@ -73,7 +99,6 @@ class OcrEngine {
         var randomizePoint = Point(fallbackConfig.randomizeTarget.x, fallbackConfig.randomizeTarget.y)
         var detectedRandomize = false
 
-        // 1. Locate "RANDOMIZE" button (prefer top-left quadrant)
         val rndCandidates = elements.filter { el ->
             val upper = el.text.uppercase().replace(Regex("[^A-Z]"), "")
             upper.contains("RANDOM") || upper == "RND"
@@ -87,23 +112,25 @@ class OcrEngine {
             detectedRandomize = true
         }
 
-        // 2. Locate the 6 stat labels and their corresponding value boxes to the right
-        val newBoxes = LinkedHashMap<StatType, Rect>()
-        fallbackConfig.statBoxes.forEach { (k, v) -> newBoxes[k] = Rect(v) }
+        val detectedBoxes = LinkedHashMap<StatType, Rect>()
         val detectedStats = mutableSetOf<StatType>()
 
         val numericElements = elements.filter { el ->
             el.boundingBox != null && parseStatNumber(el.text) != null
         }
 
+        // Stat labels are on the left side of the landscape screen
+        val leftMaxX = (screenBitmap.width * 0.45f).toInt()
+
         for (stat in StatType.ordered) {
             val labelElement = elements.firstOrNull { el ->
+                val box = el.boundingBox ?: return@firstOrNull false
+                if (box.left > leftMaxX) return@firstOrNull false
                 val clean = el.text.uppercase().replace(Regex("[^A-Z]"), "")
                 clean == stat.label || (clean.startsWith(stat.label) && clean.length <= 4)
             }
             val labelBox = labelElement?.boundingBox ?: continue
 
-            // Search for a numeric element immediately to the right on the same row
             val rightNumberBox = numericElements
                 .mapNotNull { it.boundingBox }
                 .filter { numBox ->
@@ -114,35 +141,77 @@ class OcrEngine {
                 }
                 .minByOrNull { it.left }
 
-            val statRect = if (rightNumberBox != null) {
-                val padX = (rightNumberBox.width() * 0.35f).toInt().coerceAtLeast(16)
-                val padY = (rightNumberBox.height() * 0.30f).toInt().coerceAtLeast(10)
-                Rect(
+            if (rightNumberBox != null) {
+                val padX = (rightNumberBox.width() * 0.24f).toInt().coerceAtLeast(10)
+                val padY = (rightNumberBox.height() * 0.22f).toInt().coerceAtLeast(8)
+                detectedBoxes[stat] = Rect(
                     (rightNumberBox.left - padX).coerceAtLeast(0),
                     (rightNumberBox.top - padY).coerceAtLeast(0),
                     (rightNumberBox.right + padX).coerceAtMost(screenBitmap.width),
                     (rightNumberBox.bottom + padY).coerceAtMost(screenBitmap.height)
                 )
-            } else {
-                // Fallback geometry: estimate the dark gray box immediately right of the label
-                val estLeft = (labelBox.right + (labelBox.width() * 0.25f).toInt())
-                    .coerceAtMost(screenBitmap.width - 40)
-                val estWidth = (labelBox.width() * 1.5f).toInt().coerceAtLeast(72)
-                val padY = (labelBox.height() * 0.25f).toInt().coerceAtLeast(8)
-                Rect(
-                    estLeft,
-                    (labelBox.top - padY).coerceAtLeast(0),
-                    (estLeft + estWidth).coerceAtMost(screenBitmap.width),
-                    (labelBox.bottom + padY).coerceAtMost(screenBitmap.height)
-                )
+                detectedStats.add(stat)
+            }
+        }
+
+        // Column-align and interpolate any missing or misaligned stat box (e.g. SPI)
+        val finalBoxes = LinkedHashMap<StatType, Rect>()
+        fallbackConfig.statBoxes.forEach { (k, v) -> finalBoxes[k] = Rect(v) }
+
+        if (detectedBoxes.size >= 2) {
+            val sortedLefts = detectedBoxes.values.map { it.left }.sorted()
+            val sortedWidths = detectedBoxes.values.map { it.width() }.sorted()
+            val sortedHeights = detectedBoxes.values.map { it.height() }.sorted()
+
+            val medianLeft = sortedLefts[sortedLefts.size / 2]
+            val medianWidth = sortedWidths[sortedWidths.size / 2]
+            val medianHeight = sortedHeights[sortedHeights.size / 2]
+
+            // Remove horizontal outliers so they get cleanly interpolated from neighbors
+            val cleanColumn = detectedBoxes.filterValues { rect ->
+                abs(rect.left - medianLeft) <= (medianWidth * 0.9f)
             }
 
-            newBoxes[stat] = statRect
-            detectedStats.add(stat)
+            if (cleanColumn.size >= 2) {
+                // Estimate linear vertical spacing: top(i) = baseTop + i * stepY
+                val indexed = StatType.ordered.mapIndexedNotNull { idx, stat ->
+                    cleanColumn[stat]?.let { idx to it }
+                }
+                val first = indexed.first()
+                val last = indexed.last()
+                val stepY = if (last.first > first.first) {
+                    (last.second.top - first.second.top).toFloat() / (last.first - first.first)
+                } else {
+                    medianHeight * 1.4f
+                }
+
+                StatType.ordered.forEachIndexed { idx, stat ->
+                    val existing = cleanColumn[stat]
+                    val expectedTop = (first.second.top + (idx - first.first) * stepY).toInt()
+                    val isVerticalOutlier = existing != null && abs(existing.top - expectedTop) > medianHeight
+
+                    if (existing != null && !isVerticalOutlier) {
+                        finalBoxes[stat] = existing
+                    } else {
+                        val top = expectedTop.coerceIn(0, (screenBitmap.height - medianHeight).coerceAtLeast(0))
+                        finalBoxes[stat] = Rect(
+                            medianLeft,
+                            top,
+                            (medianLeft + medianWidth).coerceAtMost(screenBitmap.width),
+                            (top + medianHeight).coerceAtMost(screenBitmap.height)
+                        )
+                        detectedStats.add(stat)
+                    }
+                }
+            } else {
+                detectedBoxes.forEach { (k, v) -> finalBoxes[k] = v }
+            }
+        } else {
+            detectedBoxes.forEach { (k, v) -> finalBoxes[k] = v }
         }
 
         return AutoDetectResult(
-            config = OverlayConfig(randomizePoint, newBoxes),
+            config = OverlayConfig(randomizePoint, finalBoxes),
             detectedRandomize = detectedRandomize,
             detectedStats = detectedStats
         )
@@ -159,12 +228,14 @@ class OcrEngine {
     }
 
     /**
-     * Parses an integer from ML Kit output, normalizing common pixel-art glyph confusions
-     * (e.g., O/D -> 0, I/l/| -> 1, S -> 5, B -> 8, Z -> 2).
+     * Parses an integer from ML Kit output, extracting the value after ':' if the
+     * "VAL:" anchor is present and normalizing common pixel-art glyph confusions.
      */
     internal fun parseStatNumber(raw: String): Int? {
         if (raw.isBlank()) return null
-        val normalized = raw.trim()
+        val afterColon = if (raw.contains(":")) raw.substringAfterLast(":") else raw
+        val normalized = afterColon.trim()
+            .replace(" ", "")
             .replace('O', '0')
             .replace('o', '0')
             .replace('D', '0')
@@ -172,9 +243,16 @@ class OcrEngine {
             .replace('l', '1')
             .replace('|', '1')
             .replace('Z', '2')
+            .replace('z', '2')
+            .replace('A', '4')
             .replace('S', '5')
             .replace('s', '5')
+            .replace('G', '6')
+            .replace('b', '6')
+            .replace('T', '7')
             .replace('B', '8')
+            .replace('g', '9')
+            .replace('q', '9')
 
         val digits = Regex("[0-9]+").find(normalized)?.value ?: return null
         return digits.toIntOrNull()

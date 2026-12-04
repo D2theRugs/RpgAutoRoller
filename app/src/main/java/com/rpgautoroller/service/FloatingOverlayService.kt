@@ -32,6 +32,7 @@ import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
+import androidx.core.widget.doAfterTextChanged
 import com.rpgautoroller.MainActivity
 import com.rpgautoroller.R
 import com.rpgautoroller.capture.ScreenCaptureManager
@@ -79,6 +80,8 @@ class FloatingOverlayService : Service() {
     private val scanBoxParams = LinkedHashMap<StatType, WindowManager.LayoutParams>()
 
     private var delayMs: Long = 300L
+    @Volatile
+    private var cachedCriteria = RollCriteria()
 
     override fun onCreate() {
         super.onCreate()
@@ -283,6 +286,9 @@ class FloatingOverlayService : Service() {
                 v.requestFocus()
             }
             false
+        }
+        editText.doAfterTextChanged {
+            cachedCriteria = readCriteriaFromUi()
         }
     }
 
@@ -567,11 +573,12 @@ class FloatingOverlayService : Service() {
     }
 
     private fun startRolling() {
+        cachedCriteria = readCriteriaFromUi()
         updateStartStopButton(true)
         panelBinding?.tvLiveStatus?.text = "Starting auto-roll..."
         rollerEngine.start(
             configProvider = { config },
-            criteriaProvider = { readCriteriaFromUi() },
+            criteriaProvider = { cachedCriteria },
             delayMsProvider = { delayMs }
         )
     }
