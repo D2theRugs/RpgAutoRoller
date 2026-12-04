@@ -12,13 +12,15 @@ import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.util.DisplayMetrics
+import android.view.Display
 import android.view.WindowManager
 import kotlinx.coroutines.delay
 
 /**
  * Manages MediaProjection, VirtualDisplay, and ImageReader with a continuous
- * latest-frame cache so static screens (e.g. Auto-Detect) always return a valid
- * Bitmap and orientation changes (portrait -> landscape) resize cleanly on Android 14+.
+ * latest-frame cache. Uses DisplayManager's DEFAULT_DISPLAY so orientation and
+ * pixel dimensions are always accurate from a background Service context.
  */
 class ScreenCaptureManager(
     private val context: Context,
@@ -34,6 +36,9 @@ class ScreenCaptureManager(
     private var latestBitmap: Bitmap? = null
     @Volatile
     private var frameSequence: Long = 0L
+    @Volatile
+    var lastError: String? = null
+        private set
 
     var screenWidth: Int = 1920
         private set
@@ -49,8 +54,12 @@ class ScreenCaptureManager(
 
     fun start(resultCode: Int, data: Intent): Boolean {
         release()
+        lastError = null
         val manager = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        val projection = manager.getMediaProjection(resultCode, data) ?: return false
+        val projection = manager.getMediaProjection(resultCode, data) ?: run {
+            lastError = "getMediaProjection returned null"
+            return false
+        }
         mediaProjection = projection
 
         captureThread = HandlerThread("ScreenCaptureThread").apply { start() }
@@ -84,7 +93,8 @@ class ScreenCaptureManager(
             setOnImageAvailableListener({ reader ->
                 val image = try {
                     reader.acquireLatestImage()
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    lastError = "acquireLatestImage: ${e.message}"
                     null
                 } ?: return@setOnImageAvailableListener
 
@@ -111,9 +121,10 @@ class ScreenCaptureManager(
                         latestBitmap?.recycle()
                         latestBitmap = clean
                         frameSequence++
+                        lastError = null
                     }
-                } catch (_: Exception) {
-                    // Ignore transient surface resize frames
+                } catch (e: Exception) {
+                    lastError = "frame copy: ${e.message}"
                 } finally {
                     image.close()
                 }
@@ -122,9 +133,8 @@ class ScreenCaptureManager(
     }
 
     /**
-     * Resizes the existing VirtualDisplay in-place when the user rotates from
-     * portrait setup into the landscape RPG (safe on Android 14/15 without
-     * calling createVirtualDisplay() twice).
+     * Resizes the existing VirtualDisplay in-place when the device rotates
+     * (e.g. portrait setup -> landscape RPG). Returns true if a resize occurred.
      */
     fun ensureOrientationMatches(): Boolean {
         val vd = virtualDisplay ?: return false
@@ -153,10 +163,8 @@ class ScreenCaptureManager(
 
     /**
      * Returns a fresh copy of the latest captured frame (caller must recycle it).
-     * If [minSequence] > 0, waits briefly for a newer frame (e.g. after tapping RANDOMIZE),
-     * then falls back to the latest cached frame if the screen is static.
      */
-    suspend fun captureFrame(minSequence: Long = 0L, waitTimeoutMs: Long = 450L): Bitmap? {
+    suspend fun captureFrame(minSequence: Long = 0L, waitTimeoutMs: Long = 600L): Bitmap? {
         val resized = ensureOrientationMatches()
         val targetSeq = if (resized) frameSequence + 1L else minSequence
 
@@ -172,7 +180,6 @@ class ScreenCaptureManager(
             waited += 30L
         }
 
-        // Fallback: return whatever latest cached frame we have (crucial for static screens)
         synchronized(frameLock) {
             val bmp = latestBitmap
             if (bmp != null && !bmp.isRecycled) {
@@ -183,16 +190,25 @@ class ScreenCaptureManager(
     }
 
     fun readCurrentDisplayMetrics(): Triple<Int, Int, Int> {
-        val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val dmService = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        val display = dmService.getDisplay(Display.DEFAULT_DISPLAY)
         val densityDpi = context.resources.configuration.densityDpi
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = wm.currentWindowMetrics.bounds
-            Triple(bounds.width(), bounds.height(), densityDpi)
-        } else {
-            @Suppress("DEPRECATION")
-            val dm = android.util.DisplayMetrics().also { wm.defaultDisplay.getRealMetrics(it) }
-            Triple(dm.widthPixels, dm.heightPixels, dm.densityDpi)
+
+        if (display != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val displayCtx = context.createDisplayContext(display)
+                val wm = displayCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                val bounds = wm.currentWindowMetrics.bounds
+                return Triple(bounds.width(), bounds.height(), densityDpi)
+            } else {
+                @Suppress("DEPRECATION")
+                val metrics = DisplayMetrics().also { display.getRealMetrics(it) }
+                return Triple(metrics.widthPixels, metrics.heightPixels, metrics.densityDpi)
+            }
         }
+
+        val resDm = context.resources.displayMetrics
+        return Triple(resDm.widthPixels, resDm.heightPixels, resDm.densityDpi)
     }
 
     fun release() {

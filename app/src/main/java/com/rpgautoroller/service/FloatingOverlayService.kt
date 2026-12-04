@@ -9,6 +9,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.graphics.Point
 import android.graphics.Rect
@@ -377,15 +378,21 @@ class FloatingOverlayService : Service() {
             val wasManual = manualAdjustVisible
             if (wasManual) toggleManualCalibrationOverlays(false)
 
-            // Briefly hide the panel so it never occludes game labels during full-screen OCR
-            binding.root.visibility = View.INVISIBLE
-            delay(140L)
+            // Ensure VirtualDisplay matches current landscape dimensions BEFORE hiding panel
+            captureManager.ensureOrientationMatches()
 
-            val frame = withContext(Dispatchers.Default) { captureManager.captureFrame() }
+            // Hiding the panel triggers SurfaceFlinger to emit a fresh frame on the resized display
+            binding.root.visibility = View.INVISIBLE
+            delay(200L)
+
+            val frame = withContext(Dispatchers.Default) {
+                captureManager.captureFrame(waitTimeoutMs = 900L)
+            }
             binding.root.visibility = View.VISIBLE
 
             if (frame == null) {
-                binding.tvLiveStatus.text = "Auto-Detect failed: no screen frame."
+                val reason = captureManager.lastError ?: "no screen frame"
+                binding.tvLiveStatus.text = "Auto-Detect failed: $reason"
                 return@launch
             }
 
@@ -632,6 +639,11 @@ class FloatingOverlayService : Service() {
                 tone.release()
             }
         }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        captureManager.ensureOrientationMatches()
     }
 
     override fun onDestroy() {
