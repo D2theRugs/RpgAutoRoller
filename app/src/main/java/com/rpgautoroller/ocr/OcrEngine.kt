@@ -46,6 +46,14 @@ class OcrEngine {
         val deferred = StatType.ordered.map { stat ->
             async(Dispatchers.Default) {
                 val rect = statBoxes[stat] ?: return@async stat to null
+
+                // Fast primary path: deterministic pixel-art digit segmentation & classifier
+                val pixelGuess = PixelDigitRecognizer.recognize(screenBitmap, rect)
+                if (pixelGuess != null) {
+                    return@async stat to pixelGuess
+                }
+
+                // Fallback path: 3-pass ML Kit OCR
                 val readings = mutableListOf<Int>()
 
                 for (pass in ocrPasses) {
@@ -159,49 +167,50 @@ class OcrEngine {
         fallbackConfig.statBoxes.forEach { (k, v) -> finalBoxes[k] = Rect(v) }
 
         if (detectedBoxes.size >= 2) {
-            val sortedLefts = detectedBoxes.values.map { it.left }.sorted()
+            val sortedCenters = detectedBoxes.values.map { it.centerX() }.sorted()
             val sortedWidths = detectedBoxes.values.map { it.width() }.sorted()
             val sortedHeights = detectedBoxes.values.map { it.height() }.sorted()
 
-            val medianLeft = sortedLefts[sortedLefts.size / 2]
+            val medianCenterX = sortedCenters[sortedCenters.size / 2]
             val medianWidth = sortedWidths[sortedWidths.size / 2]
             val medianHeight = sortedHeights[sortedHeights.size / 2]
 
-            // Remove horizontal outliers so they get cleanly interpolated from neighbors
+            // Enforce generous uniform box width so single-digit and double-digit numbers never clip
+            val colWidth = maxOf(medianWidth, (medianHeight * 1.9f).toInt()).coerceAtLeast(72)
+            val colHeight = medianHeight.coerceAtLeast(44)
+            val colLeft = (medianCenterX - colWidth / 2).coerceIn(0, (screenBitmap.width - colWidth).coerceAtLeast(0))
+
+            // Remove horizontal outliers (like RES jumping onto parchment)
             val cleanColumn = detectedBoxes.filterValues { rect ->
-                abs(rect.left - medianLeft) <= (medianWidth * 0.9f)
+                abs(rect.centerX() - medianCenterX) <= (colWidth * 0.7f)
             }
 
             if (cleanColumn.size >= 2) {
-                // Estimate linear vertical spacing: top(i) = baseTop + i * stepY
                 val indexed = StatType.ordered.mapIndexedNotNull { idx, stat ->
                     cleanColumn[stat]?.let { idx to it }
                 }
                 val first = indexed.first()
                 val last = indexed.last()
                 val stepY = if (last.first > first.first) {
-                    (last.second.top - first.second.top).toFloat() / (last.first - first.first)
+                    (last.second.centerY() - first.second.centerY()).toFloat() / (last.first - first.first)
                 } else {
-                    medianHeight * 1.4f
+                    colHeight * 1.5f
                 }
 
                 StatType.ordered.forEachIndexed { idx, stat ->
                     val existing = cleanColumn[stat]
-                    val expectedTop = (first.second.top + (idx - first.first) * stepY).toInt()
-                    val isVerticalOutlier = existing != null && abs(existing.top - expectedTop) > medianHeight
+                    val expectedCenterY = (first.second.centerY() + (idx - first.first) * stepY).toInt()
+                    val isVerticalOutlier = existing != null && abs(existing.centerY() - expectedCenterY) > colHeight
+                    val centerY = if (existing != null && !isVerticalOutlier) existing.centerY() else expectedCenterY
+                    val top = (centerY - colHeight / 2).coerceIn(0, (screenBitmap.height - colHeight).coerceAtLeast(0))
 
-                    if (existing != null && !isVerticalOutlier) {
-                        finalBoxes[stat] = existing
-                    } else {
-                        val top = expectedTop.coerceIn(0, (screenBitmap.height - medianHeight).coerceAtLeast(0))
-                        finalBoxes[stat] = Rect(
-                            medianLeft,
-                            top,
-                            (medianLeft + medianWidth).coerceAtMost(screenBitmap.width),
-                            (top + medianHeight).coerceAtMost(screenBitmap.height)
-                        )
-                        detectedStats.add(stat)
-                    }
+                    finalBoxes[stat] = Rect(
+                        colLeft,
+                        top,
+                        (colLeft + colWidth).coerceAtMost(screenBitmap.width),
+                        (top + colHeight).coerceAtMost(screenBitmap.height)
+                    )
+                    detectedStats.add(stat)
                 }
             } else {
                 detectedBoxes.forEach { (k, v) -> finalBoxes[k] = v }

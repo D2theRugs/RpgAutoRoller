@@ -70,7 +70,7 @@ object ImagePreprocessor {
             val r = (c shr 16) and 0xFF
             val g = (c shr 8) and 0xFF
             val b = c and 0xFF
-            val lum = ((77 * r + 150 * g + 29 * b) shr 8).coerceIn(0, 255)
+            val lum = maxOf(r, maxOf(g, b)).coerceIn(0, 255)
             luminance[i] = lum
             histogram[lum]++
             lumSum += lum
