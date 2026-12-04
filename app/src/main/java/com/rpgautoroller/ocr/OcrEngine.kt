@@ -39,16 +39,21 @@ class OcrEngine {
         val deferred = StatType.ordered.map { stat ->
             async(Dispatchers.Default) {
                 val rect = statBoxes[stat] ?: return@async stat to null
-                val processed = ImagePreprocessor.cropAndPreprocess(screenBitmap, rect)
-                    ?: return@async stat to null
-                try {
-                    val result = recognizer.process(InputImage.fromBitmap(processed, 0)).await()
-                    stat to parseStatNumber(result.text)
-                } catch (_: Exception) {
-                    stat to null
-                } finally {
-                    processed.recycle()
+                var parsed: Int? = null
+                for (binary in listOf(false, true)) {
+                    val processed = ImagePreprocessor.cropAndPreprocess(screenBitmap, rect, binary)
+                        ?: continue
+                    try {
+                        val result = recognizer.process(InputImage.fromBitmap(processed, 0)).await()
+                        parsed = parseStatNumber(result.text)
+                        if (parsed != null) break
+                    } catch (_: Exception) {
+                        // Try next pass
+                    } finally {
+                        processed.recycle()
+                    }
                 }
+                stat to parsed
             }
         }
         deferred.awaitAll().toMap()

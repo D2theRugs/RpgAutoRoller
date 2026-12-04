@@ -7,18 +7,16 @@ import android.graphics.Rect
 
 /**
  * Prepares cropped stat-box bitmaps for ML Kit Text Recognition:
- * 1. Safely crops the target Rect from the full screen frame.
- * 2. Upscales 3x with nearest-neighbor sampling (keeps pixel-art edges crisp and
- *    ensures small digits meet ML Kit's minimum character height).
- * 3. Applies high-contrast grayscale thresholding (white pixel-art digits on dark
- *    gray box -> crisp black digits on pure white padded canvas).
+ * - Upscales 4x so small pixel-art numbers meet ML Kit's minimum glyph height.
+ * - Produces both a smooth inverted-grayscale pass (best for ML Kit's neural model)
+ *   and a hard binary-thresholded pass as fallback, each with a 32px white quiet-zone border.
  */
 object ImagePreprocessor {
 
-    private const val SCALE_FACTOR = 3
-    private const val BORDER_PADDING_PX = 24
+    private const val SCALE_FACTOR = 4
+    private const val BORDER_PADDING_PX = 32
 
-    fun cropAndPreprocess(source: Bitmap, region: Rect): Bitmap? {
+    fun cropAndPreprocess(source: Bitmap, region: Rect, binaryThreshold: Boolean = false): Bitmap? {
         val left = region.left.coerceIn(0, source.width - 1)
         val top = region.top.coerceIn(0, source.height - 1)
         val right = region.right.coerceIn(left + 1, source.width)
@@ -32,7 +30,7 @@ object ImagePreprocessor {
             cropped,
             cropW * SCALE_FACTOR,
             cropH * SCALE_FACTOR,
-            false
+            !binaryThreshold // Smooth bilinear for primary pass; sharp nearest-neighbor for binary fallback
         )
         if (upscaled !== cropped) {
             cropped.recycle()
@@ -47,6 +45,8 @@ object ImagePreprocessor {
         val luminance = IntArray(pixels.size)
         val histogram = IntArray(256)
         var lumSum = 0L
+        var minLum = 255
+        var maxLum = 0
         for (i in pixels.indices) {
             val c = pixels[i]
             val r = (c shr 16) and 0xFF
@@ -56,19 +56,30 @@ object ImagePreprocessor {
             luminance[i] = lum
             histogram[lum]++
             lumSum += lum
+            if (lum < minLum) minLum = lum
+            if (lum > maxLum) maxLum = lum
         }
 
-        val meanLum = (lumSum / pixels.size.coerceAtLeast(1)).toInt()
-        val otsu = computeOtsuThreshold(histogram, pixels.size)
-        val threshold = maxOf(otsu, meanLum + 32).coerceIn(120, 200)
-
-        // Invert bright pixel-font digits to crisp black on pure white background
-        for (i in pixels.indices) {
-            pixels[i] = if (luminance[i] >= threshold) Color.BLACK else Color.WHITE
+        if (binaryThreshold) {
+            val meanLum = (lumSum / pixels.size.coerceAtLeast(1)).toInt()
+            val otsu = computeOtsuThreshold(histogram, pixels.size)
+            val threshold = maxOf(otsu, meanLum + 28).coerceIn(115, 200)
+            for (i in pixels.indices) {
+                pixels[i] = if (luminance[i] >= threshold) Color.BLACK else Color.WHITE
+            }
+        } else {
+            // High-contrast inverted grayscale: bright white digits -> dark ink on pure white
+            val span = (maxLum - minLum).coerceAtLeast(1)
+            for (i in pixels.indices) {
+                val norm = ((luminance[i] - minLum) * 255) / span
+                val inv = (255 - norm).coerceIn(0, 255)
+                val boosted = if (inv > 170) 255 else if (inv < 75) 0 else inv
+                pixels[i] = Color.rgb(boosted, boosted, boosted)
+            }
         }
 
-        val thresholded = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        thresholded.setPixels(pixels, 0, w, 0, 0, w, h)
+        val processed = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        processed.setPixels(pixels, 0, w, 0, 0, w, h)
 
         val padded = Bitmap.createBitmap(
             w + BORDER_PADDING_PX * 2,
@@ -77,8 +88,8 @@ object ImagePreprocessor {
         )
         val canvas = Canvas(padded)
         canvas.drawColor(Color.WHITE)
-        canvas.drawBitmap(thresholded, BORDER_PADDING_PX.toFloat(), BORDER_PADDING_PX.toFloat(), null)
-        thresholded.recycle()
+        canvas.drawBitmap(processed, BORDER_PADDING_PX.toFloat(), BORDER_PADDING_PX.toFloat(), null)
+        processed.recycle()
 
         return padded
     }

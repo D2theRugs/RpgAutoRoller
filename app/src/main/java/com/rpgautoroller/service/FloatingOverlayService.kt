@@ -1,8 +1,11 @@
 package com.rpgautoroller.service
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.app.Notification
+import android.app.Activity
 import android.app.NotificationChannel
+import android.app.Activity
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
@@ -120,7 +123,8 @@ class FloatingOverlayService : Service() {
 
         startForegroundWithProjectionType()
 
-        val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, -1) ?: -1
+        val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+            ?: Activity.RESULT_CANCELED
         val resultData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent?.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
         } else {
@@ -128,7 +132,7 @@ class FloatingOverlayService : Service() {
             intent?.getParcelableExtra(EXTRA_RESULT_DATA)
         }
 
-        if (resultCode != -1 && resultData != null) {
+        if (resultCode == Activity.RESULT_OK && resultData != null) {
             val started = captureManager.start(resultCode, resultData)
             if (!started) {
                 Toast.makeText(this, "Failed to start MediaProjection.", Toast.LENGTH_SHORT).show()

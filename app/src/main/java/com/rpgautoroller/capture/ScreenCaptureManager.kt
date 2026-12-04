@@ -100,21 +100,26 @@ class ScreenCaptureManager(
 
                 try {
                     val plane = image.planes[0]
-                    val buffer = plane.buffer
+                    val buffer = plane.buffer.apply { rewind() }
                     val pixelStride = plane.pixelStride
                     val rowStride = plane.rowStride
-                    val rowPadding = rowStride - pixelStride * image.width
+                    val width = image.width
+                    val height = image.height
+                    val rowBytes = width * pixelStride
 
-                    val fullWidth = image.width + rowPadding / pixelStride
-                    val raw = Bitmap.createBitmap(fullWidth, image.height, Bitmap.Config.ARGB_8888)
-                    raw.copyPixelsFromBuffer(buffer)
-
-                    val clean = if (rowPadding == 0) {
-                        raw
+                    val clean = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                    if (rowStride == rowBytes) {
+                        clean.copyPixelsFromBuffer(buffer)
                     } else {
-                        val cropped = Bitmap.createBitmap(raw, 0, 0, image.width, image.height)
-                        raw.recycle()
-                        cropped
+                        val tight = java.nio.ByteBuffer.allocate(rowBytes * height)
+                        val rowBuf = ByteArray(rowBytes)
+                        for (row in 0 until height) {
+                            buffer.position(row * rowStride)
+                            buffer.get(rowBuf, 0, rowBytes)
+                            tight.put(rowBuf)
+                        }
+                        tight.rewind()
+                        clean.copyPixelsFromBuffer(tight)
                     }
 
                     synchronized(frameLock) {
