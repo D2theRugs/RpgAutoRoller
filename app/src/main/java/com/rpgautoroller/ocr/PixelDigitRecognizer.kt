@@ -17,20 +17,20 @@ object PixelDigitRecognizer {
     private const val GRID_H = 12
 
     private val templates: Array<IntArray> = arrayOf(
-        // 0
+        // 0 (clean Manual:OFF Caves of Lore '0')
         intArrayOf(
-             56, 94,100,100,100,100,100, 33,
-             22, 28,  3, 11,  6,  6, 44,  3,
-             61, 22, 61, 44, 56, 47, 33, 47,
-             53, 17, 44, 11, 11, 50,  6, 44,
-             50,  6, 39,  0,  0, 44,  0, 44,
-             50,  6, 39,  0,  0, 44,  6, 44,
-             50,  6, 39,  0,  0, 44,  0, 39,
-             61,  6, 39,  0,  0, 44,  6, 42,
-             67,  6, 39,  0,  0, 44, 11, 44,
-             56, 28, 36,  3,  0, 42,  6, 56,
-             78, 39, 50, 33, 33, 44, 61, 72,
-             33, 44, 61, 58, 61, 61, 75,  6
+              0, 50,100,100,100,100,100,  0,
+              0,100,100,100,100,100,100,  0,
+             75,100, 75, 50, 50, 75,100,100,
+            100,100, 50,  0,  0, 50,100,100,
+            100,100, 50,  0,  0, 50,100,100,
+            100,100, 50,  0,  0, 50,100,100,
+            100,100, 50,  0,  0, 50,100,100,
+            100,100, 50,  0,  0, 50,100,100,
+            100,100, 50,  0,  0, 50,100,100,
+            100,100, 50,  0,  0, 50,100,100,
+             50,100,100,100,100,100,100,100,
+              0, 75,100,100,100,100,100,  0
         ),
         // 1
         intArrayOf(
@@ -355,10 +355,14 @@ object PixelDigitRecognizer {
             scores[d] = 10000 - (diffSum * 100) / (GRID_W * GRID_H)
         }
 
-        // Gentle disambiguation only when 6 vs 8 are near-tied (6 has open top-right)
+        // Gentle disambiguation when 6 vs 8 or 0 vs 8 are near-tied
         val topRight = (grid[3 * 8 + 6] + grid[3 * 8 + 7] + grid[4 * 8 + 6] + grid[4 * 8 + 7]) / 4
         if (abs(scores[6] - scores[8]) < 500) {
             if (topRight < 25) scores[6] += 400 else scores[8] += 300
+        }
+        val centerBar = (grid[5 * 8 + 3] + grid[5 * 8 + 4] + grid[6 * 8 + 3] + grid[6 * 8 + 4]) / 4
+        if (abs(scores[0] - scores[8]) < 700) {
+            if (centerBar < 20) scores[0] += 500 else scores[8] += 400
         }
 
         var bestDigit = 0
