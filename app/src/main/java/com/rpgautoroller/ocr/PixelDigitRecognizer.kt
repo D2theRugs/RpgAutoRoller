@@ -365,12 +365,11 @@ object PixelDigitRecognizer {
             if (centerBar < 20) scores[0] += 500 else scores[8] += 400
         }
 
-        // Caves of Lore '1' has empty col 7 (rows 1..8) and solid bottom base (row 11)
+        // Caves of Lore '1' has empty col 7 (rows 1..8) and empty top-left corner (unlike '7' or '9')
         val rightCol = (1..8).sumOf { grid[it * 8 + 7] } / 8
-        val botRow = (0..7).sumOf { grid[11 * 8 + it] } / 8
-        if (rightCol < 15 && botRow > 60) {
+        if (rightCol < 18 && grid[0] < 35 && grid[1] < 50) {
             scores[1] += 1800
-            scores[9] -= 1200
+            scores[9] -= 1400
         }
 
         var bestDigit = 0
