@@ -324,7 +324,7 @@ object PixelDigitRecognizer {
         gh: Int
     ): Int? {
         val aspect = gw.toFloat() / gh.toFloat()
-        if (aspect <= 0.44f) return 1
+        if (aspect <= 0.56f) return 1
 
         val grid = IntArray(GRID_W * GRID_H)
         for (gy in 0 until GRID_H) {

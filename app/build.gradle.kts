@@ -11,8 +11,8 @@ android {
         applicationId = "com.rpgautoroller"
         minSdk = 26
         targetSdk = 35
-        versionCode = 23
-        versionName = "2.0.6"
+        versionCode = 24
+        versionName = "2.0.7"
     }
 
     signingConfigs {

@@ -123,7 +123,7 @@ class OcrEngine {
             val medianWidth = sortedWidths[sortedWidths.size / 2]
             val medianHeight = sortedHeights[sortedHeights.size / 2]
 
-            val colWidth = maxOf(medianWidth, (medianHeight * 1.9f).toInt()).coerceAtLeast(72)
+            val colWidth = maxOf(medianWidth, (medianHeight * 2.15f).toInt()).coerceAtLeast(80)
             val colHeight = medianHeight.coerceAtLeast(44)
             val colLeft = (medianCenterX - colWidth / 2).coerceIn(0, (screenBitmap.width - colWidth).coerceAtLeast(0))
 
