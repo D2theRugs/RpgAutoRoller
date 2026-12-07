@@ -217,13 +217,13 @@ class FloatingOverlayService : Service() {
             statRowBindings[stat] = row
         }
 
-        // Speed slider: 120ms to 2000ms in 20ms steps (max = 94, tuned for 35-45+ FPS)
-        binding.seekDelay.max = 94
-        binding.seekDelay.progress = ((delayMs - 120L) / 20L).toInt()
+        // Speed slider: 90ms to 2000ms in 10ms steps (max = 191, tuned for 43+ FPS)
+        binding.seekDelay.max = 191
+        binding.seekDelay.progress = ((delayMs - 90L) / 10L).toInt()
         binding.tvDelayValue.text = "$delayMs ms"
         binding.seekDelay.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                delayMs = 120L + progress * 20L
+                delayMs = 90L + progress * 10L
                 binding.tvDelayValue.text = "$delayMs ms"
             }
             override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit

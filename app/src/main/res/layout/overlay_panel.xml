@@ -165,8 +165,8 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="2dp"
-                        android:max="94"
-                        android:progress="4" />
+                        android:max="191"
+                        android:progress="11" />
                 </LinearLayout>
 
                 <!-- Stat Criteria Container -->

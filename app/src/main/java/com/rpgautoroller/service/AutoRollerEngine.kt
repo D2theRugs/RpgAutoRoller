@@ -65,7 +65,7 @@ class AutoRollerEngine(
 
                     val config = configProvider()
                     val criteria = criteriaProvider()
-                    val delayMs = delayMsProvider().coerceIn(120L, 2000L)
+                    val delayMs = delayMsProvider().coerceIn(90L, 2000L)
 
                     val seqBeforeTap = captureManager.currentFrameSequence()
 
